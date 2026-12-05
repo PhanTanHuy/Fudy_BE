@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.security import decode_token
 from app.database.session import get_db
-from app.models.enums import UserStatus
+from app.models.enums import RoleName, UserStatus
 from app.models.identity import User
 
 
@@ -38,4 +38,13 @@ def get_current_user(
     )
     if user is None or user.status != UserStatus.ACTIVE:
         raise unauthorized
+    return user
+
+
+def require_admin(user: User = Depends(get_current_user)) -> User:
+    if not any(role.name == RoleName.ADMIN for role in user.roles):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền truy cập chức năng quản trị.",
+        )
     return user

@@ -204,6 +204,40 @@ def request_login_otp(
     return _challenge_response(challenge)
 
 
+@router.post("/admin/request-otp", response_model=OtpChallengeResponse, status_code=202)
+@limiter.limit("5/minute")
+def request_admin_login_otp(
+    payload: LoginOtpRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> OtpChallengeResponse:
+    _ = request
+    _require_test_otp()
+    user = db.scalar(
+        select(User).options(selectinload(User.roles)).where(User.phone == payload.phone)
+    )
+    password_valid = verify_password(
+        payload.password,
+        user.password_hash if user is not None else DUMMY_PASSWORD_HASH,
+    )
+    is_admin = user is not None and any(role.name == RoleName.ADMIN for role in user.roles)
+    if not user or not password_valid or not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Thông tin đăng nhập quản trị không chính xác.",
+        )
+    if user.status != UserStatus.ACTIVE:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tài khoản hiện không hoạt động.")
+
+    challenge = _create_challenge(
+        db,
+        phone=user.phone,
+        purpose="admin_login",
+        user_id=user.id,
+    )
+    return _challenge_response(challenge)
+
+
 @router.post("/verify-otp", response_model=AuthTokenResponse)
 @limiter.limit("10/minute")
 def verify_auth_otp(
@@ -261,7 +295,7 @@ def verify_auth_otp(
             db.flush()
         user.roles.append(customer_role)
         db.add(CustomerProfile(user_id=user.id))
-    elif challenge.purpose == "login":
+    elif challenge.purpose in {"login", "admin_login"}:
         user = db.scalar(
             select(User).options(selectinload(User.roles)).where(User.id == challenge.user_id)
         )
@@ -269,6 +303,12 @@ def verify_auth_otp(
             challenge.consumed_at = now
             db.commit()
             raise HTTPException(status_code=403, detail="Tài khoản hiện không hoạt động.")
+        if challenge.purpose == "admin_login" and not any(
+            role.name == RoleName.ADMIN for role in user.roles
+        ):
+            challenge.consumed_at = now
+            db.commit()
+            raise HTTPException(status_code=403, detail="Tài khoản không còn quyền quản trị.")
     else:
         challenge.consumed_at = now
         db.commit()

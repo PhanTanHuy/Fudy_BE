@@ -109,6 +109,32 @@ checkout:
 The address form stores text addresses. Coordinates are nullable until a map
 or geocoding feature is added.
 
+## Admin portal
+
+Administrators use `/admin/login` in the FE. Admin sign-in uses the same
+password-plus-OTP flow as customer authentication, but the admin OTP endpoint
+only issues a challenge to an active account with the `ADMIN` role. Admin API
+requests require a valid access token and the current `ADMIN` role.
+
+Create the first administrator from the backend directory after Compose has
+applied migrations:
+
+```powershell
+docker compose exec api python -m app.cli create-admin
+```
+
+The CLI prompts for the administrator's name, Vietnamese phone number, and
+password; it stores only an Argon2 password hash. Do not expose an admin
+password or test OTP in shared environments. In development, the configured
+fixed OTP can be used only when `AUTH_TEST_OTP_ENABLED=true`.
+
+The admin portal provides a summary and searchable, paginated lists to review
+and update customer account status, restaurant approval status, and driver
+approval status. Administrative status changes are recorded in `admin_logs`. Restaurant and
+driver profile tables are now available, but their partner onboarding APIs are
+not implemented yet; those lists remain empty until profiles are added. Orders
+and payouts are not included in this portal yet.
+
 ## Run the API locally
 
 Install the requirements in a Python virtual environment, start PostgreSQL,
