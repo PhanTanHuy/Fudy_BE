@@ -2,7 +2,7 @@ services:
   api:
     build:
       context: .
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/app
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/app"
     ports:
       - "8000:8000"
     volumes:
@@ -10,6 +10,14 @@ services:
     environment:
       APP_NAME: ${APP_NAME:-FastAPI Backend}
       DEBUG: ${DEBUG:-false}
+      APP_ENV: ${APP_ENV:-production}
+      AUTH_TEST_OTP_ENABLED: ${AUTH_TEST_OTP_ENABLED:-false}
+      TEST_OTP_CODE: ${TEST_OTP_CODE:-3636}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+      JWT_ACCESS_TOKEN_MINUTES: ${JWT_ACCESS_TOKEN_MINUTES:-15}
+      JWT_REFRESH_TOKEN_DAYS: ${JWT_REFRESH_TOKEN_DAYS:-7}
+      AUTH_TEST_OTP_TTL_SECONDS: ${AUTH_TEST_OTP_TTL_SECONDS:-300}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-fudy_dev}:${POSTGRES_PASSWORD:-change_me}@db:5432/${POSTGRES_DB:-fudy_dev}
     depends_on:
       db:

@@ -3,3 +3,7 @@ uvicorn[standard]
 sqlalchemy>=2.0
 geoalchemy2
 psycopg[binary]
+alembic>=1.13
+PyJWT>=2.8
+pwdlib[argon2]>=0.2
+slowapi>=0.1.9

@@ -7,3 +7,4 @@ __pycache__/
 venv/
 alembic/versions/*
 !alembic/versions/.gitkeep
+!alembic/versions/*.py

@@ -1,4 +1,5 @@
 from app.database.base import Base
+from app.models.auth import AuthChallenge, RefreshSession
 from app.models.catalog import MenuCategory, Product, Restaurant
 from app.models.delivery import (
     DeliveryBatch,
@@ -35,6 +36,7 @@ from app.models.social import Notification, Review, SupportTicket
 __all__ = [
     "Address",
     "AdminLog",
+    "AuthChallenge",
     "Base",
     "Cart",
     "CartItem",
@@ -66,6 +68,7 @@ __all__ = [
     "PromotionStatus",
     "Refund",
     "RefundStatus",
+    "RefreshSession",
     "Restaurant",
     "RestaurantPayout",
     "RestaurantStatus",

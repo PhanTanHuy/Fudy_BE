@@ -1,0 +1,524 @@
+PHÂN TÍCH XỬ LÝ NGHIỆP VỤ THEO ERD
+Hệ thống thương mại điện tử đặt món ăn và giao hàng
+
+Tài liệu tham chiếu: backend/erd_thuong_mai_dien_tu.png
+Nguồn phân tích: các SQLAlchemy model trong backend/app/models
+
+LƯU Ý VỀ PHẠM VI
+
+ERD mô tả cấu trúc dữ liệu và các liên kết khóa ngoại. ERD không mô tả đầy đủ
+API, giao diện, thuật toán, quyền truy cập, tích hợp cổng thanh toán hay các
+quy trình đã thực sự được lập trình. Vì vậy, tài liệu này phân biệt:
+
+- “Model thể hiện”: dữ liệu, trạng thái hoặc ràng buộc được khai báo trong các
+  model.
+- “Quy trình đề xuất”: cách xử lý nghiệp vụ hợp lý cần được cài đặt ở service,
+  API, tác vụ nền và/hoặc cơ sở dữ liệu. Không nên hiểu đây là tính năng đã có
+  nếu chưa kiểm tra mã nguồn tương ứng.
+
+1. TỔNG QUAN QUY TRÌNH
+
+Luồng nghiệp vụ chính của nền tảng có thể diễn đạt như sau:
+
+1) Người dùng đăng ký/đăng nhập và được gán vai trò phù hợp.
+2) Người bán tạo nhà hàng, gửi duyệt và thiết lập thực đơn.
+3) Khách hàng tìm nhà hàng, chọn sản phẩm và thêm vào giỏ hàng.
+4) Khách hàng xác nhận địa chỉ, áp dụng ưu đãi nếu có, kiểm tra tổng tiền và
+   tạo đơn hàng.
+5) Hệ thống ghi nhận trạng thái đơn và tạo giao dịch thanh toán theo phương
+   thức được chọn.
+6) Nhà hàng xác nhận, chuẩn bị đơn; hệ thống mời/phân công tài xế.
+7) Tài xế nhận đơn, thực hiện các điểm lấy/giao và cập nhật tiến độ.
+8) Hệ thống hoàn tất đơn, ghi nhận thanh toán/thu nhập, gửi thông báo.
+9) Khách hàng có thể đánh giá; các bên có thể yêu cầu hỗ trợ hoặc hoàn tiền.
+10) Nhà hàng, tài xế và quản trị viên sử dụng dữ liệu để đối soát và kiểm toán.
+
+2. QUẢN LÝ TÀI KHOẢN, VAI TRÒ VÀ HỒ SƠ
+
+Bảng liên quan: users, roles, user_roles, customer_profiles, addresses,
+driver_profiles.
+
+2.1. Tạo và quản lý tài khoản
+
+Model users lưu định danh UUID, họ tên, email, số điện thoại, password_hash,
+ảnh đại diện, trạng thái ACTIVE/BLOCKED và thời điểm tạo. Email và số điện thoại
+được khai báo duy nhất.
+
+Quy trình đề xuất:
+- Nhận dữ liệu đăng ký, kiểm tra định dạng và chuẩn hóa email/số điện thoại.
+- Kiểm tra trùng lặp trước khi tạo; vẫn dựa vào unique constraint trong database
+  để xử lý an toàn nếu hai yêu cầu đăng ký xảy ra đồng thời.
+- Băm mật khẩu bằng thuật toán chuyên dụng trước khi lưu; không lưu mật khẩu rõ.
+- Tạo người dùng và vai trò ban đầu trong cùng transaction.
+- Khi đăng nhập hoặc gọi API, xác minh tài khoản không bị BLOCKED và kiểm tra
+  quyền dựa trên roles/user_roles.
+
+Model thể hiện vai trò CUSTOMER, MERCHANT, DRIVER, ADMIN và quan hệ nhiều-nhiều
+giữa users với roles. Model không thể hiện quy trình xác thực, token, chính sách
+mật khẩu hay quyền chi tiết theo từng API.
+
+2.2. Hồ sơ khách hàng, địa chỉ và tài xế
+
+customer_profiles có thể lưu ghi chú riêng cho khách hàng. addresses lưu tên và
+số điện thoại người nhận, địa chỉ chi tiết, tọa độ và cờ is_default. Một người
+dùng có thể có nhiều địa chỉ.
+
+Quy trình đề xuất:
+- Xác thực địa chỉ thuộc đúng người dùng đang thao tác.
+- Khi đặt địa chỉ mặc định, bỏ cờ mặc định trên các địa chỉ khác của cùng người
+  dùng trong cùng transaction.
+- Kiểm tra tọa độ hợp lệ; không dựa vào dữ liệu do client gửi nếu cần xác minh
+  địa chỉ qua dịch vụ bản đồ.
+
+driver_profiles mở rộng users với giấy phép, phương tiện, biển số, trạng thái
+duyệt PENDING/APPROVED/REJECTED và is_online. user_id là unique nên một user có
+tối đa một hồ sơ tài xế theo cấu trúc hiện tại.
+
+Quy trình đề xuất:
+- Tạo hồ sơ tài xế với trạng thái PENDING.
+- Chỉ quản trị viên được duyệt/từ chối và cập nhật hồ sơ cần thiết.
+- Chỉ tài xế đã APPROVED mới được bật trực tuyến, nhận lời mời hoặc được đưa vào
+  đợt giao.
+
+3. QUẢN LÝ NHÀ HÀNG VÀ THỰC ĐƠN
+
+Bảng liên quan: restaurants, menu_categories, products.
+
+3.1. Đăng ký và duyệt nhà hàng
+
+restaurants liên kết owner_id tới users, lưu tên, mô tả, địa chỉ, tọa độ, ảnh,
+trạng thái PENDING/APPROVED/REJECTED/SUSPENDED, cờ is_open và thời điểm tạo.
+
+Quy trình đề xuất:
+1) Người bán gửi thông tin nhà hàng; hệ thống kiểm tra trường bắt buộc và quyền
+   sở hữu.
+2) Tạo nhà hàng ở trạng thái PENDING.
+3) Quản trị viên kiểm tra thông tin và chuyển sang APPROVED hoặc REJECTED.
+4) Chỉ nhà hàng được APPROVED mới được phép mở cửa/nhận đơn.
+5) Khi có vi phạm hoặc tạm ngưng, chuyển trạng thái sang SUSPENDED theo quyền
+   quản trị.
+
+Model có các trạng thái nêu trên nhưng không tự định nghĩa các chuyển trạng
+thái hợp lệ, vai trò được phép đổi trạng thái hay lịch sử duyệt.
+
+3.2. Quản lý danh mục và sản phẩm
+
+Mỗi menu_category thuộc một nhà hàng. Mỗi product thuộc một nhà hàng và có thể
+thuộc một danh mục; product.category_id nullable và được cấu hình SET NULL khi
+danh mục bị xóa. Sản phẩm có giá, mô tả, ảnh, trạng thái is_available và thời
+điểm tạo.
+
+Quy trình đề xuất:
+- Kiểm tra người thao tác là chủ nhà hàng hoặc nhân sự được ủy quyền.
+- Kiểm tra danh mục được gắn vào sản phẩm thuộc cùng nhà hàng.
+- Giá phải hợp lệ và không âm; cập nhật giá phải được kiểm soát ở phía server.
+- Sản phẩm hết hàng/tạm ngừng được đặt is_available=false.
+- Khi xóa danh mục, rà soát sản phẩm liên quan; SET NULL giữ sản phẩm lại nhưng
+  không còn phân loại.
+- Khi duyệt danh sách thực đơn cho khách, chỉ trả về nhà hàng đang được phép
+  hoạt động và sản phẩm có sẵn.
+
+Model không có tồn kho, lịch sử giá, giờ mở cửa, biến thể/topping hoặc ràng buộc
+database đảm bảo danh mục và sản phẩm cùng nhà hàng. Cần xử lý các quy tắc này
+ở service hoặc bổ sung constraint phù hợp.
+
+4. KHÁM PHÁ SẢN PHẨM VÀ GIỎ HÀNG
+
+Bảng liên quan: restaurants, menu_categories, products, carts, cart_items,
+addresses.
+
+4.1. Khám phá và chọn sản phẩm
+
+Khách hàng xem nhà hàng, danh mục và sản phẩm. Các bộ lọc như khoảng cách, đánh
+giá, giờ hoạt động hoặc từ khóa có thể được triển khai ở tầng API/query, nhưng
+không được suy ra chỉ từ ERD. Tọa độ nhà hàng và chỉ mục vị trí tài xế không tự
+đồng nghĩa với việc đã có tìm kiếm địa lý.
+
+4.2. Thêm sản phẩm vào giỏ
+
+carts lưu customer_id, restaurant_id, thời điểm tạo/cập nhật. cart_items lưu
+cart_id, product_id, quantity và unit_price.
+
+Quy trình đề xuất khi thêm hoặc sửa item:
+1) Xác thực cart thuộc khách hàng hiện tại.
+2) Xác thực sản phẩm tồn tại, thuộc nhà hàng của cart và đang is_available.
+3) Kiểm tra quantity là số nguyên dương.
+4) Đọc giá hiện hành từ database ở phía server; không tin giá do client gửi.
+5) Tạo item mới hoặc cập nhật số lượng item cùng sản phẩm.
+6) Tính lại tổng tạm tính khi trả kết quả; giá trong giỏ chỉ mang tính tham khảo
+   cho đến bước xác nhận đơn.
+
+Model hiện không có unique constraint trên (cart_id, product_id), cũng không
+có constraint bảo đảm cart chỉ chứa sản phẩm của một nhà hàng. Service cần hợp
+nhất item trùng và từ chối sản phẩm thuộc nhà hàng khác, hoặc thiết kế lại mô
+hình giỏ nếu nghiệp vụ cho phép nhiều nhà hàng trong cùng giỏ.
+
+4.3. Xóa sản phẩm hoặc giỏ hàng
+
+Khi khách bỏ một món, xóa cart_item tương ứng. Khi giỏ rỗng, có thể giữ cart để
+tiếp tục sử dụng hoặc xóa theo chính sách sản phẩm. Việc xóa tài khoản/nhà hàng
+có cascade ở một số FK; cần đánh giá cẩn thận để không làm mất dữ liệu đơn hàng
+đã phát sinh.
+
+5. XÁC NHẬN ĐƠN VÀ TẠO ĐƠN HÀNG
+
+Bảng liên quan: carts, cart_items, products, restaurants, addresses, orders,
+order_items, coupon_redemptions, coupons.
+
+5.1. Kiểm tra trước khi đặt
+
+Trước khi ghi đơn, service nên kiểm tra lại toàn bộ thông tin từ database:
+- Khách hàng đang hoạt động và có quyền đặt hàng.
+- Nhà hàng tồn tại, được APPROVED và đang mở.
+- Giỏ không rỗng; mọi sản phẩm thuộc đúng nhà hàng và còn khả dụng.
+- Số lượng hợp lệ; giá hiện tại được lấy từ database.
+- Địa chỉ giao thuộc khách hàng hoặc dữ liệu địa chỉ được xác thực.
+- Nếu áp dụng mã giảm giá: mã tồn tại, promotion đang hoạt động, đúng thời gian,
+  đúng phạm vi nhà hàng, đạt giá trị đơn tối thiểu và còn lượt sử dụng.
+- Tính lại subtotal, delivery_fee, discount_amount, total_amount ở server.
+
+Không sử dụng tổng tiền hoặc giá từ trình duyệt làm nguồn tin cậy. Nếu giá hoặc
+tình trạng sản phẩm thay đổi sau khi khách mở giỏ, trả về giá mới để khách xác
+nhận lại thay vì âm thầm thu số tiền khác.
+
+5.2. Tạo snapshot và lưu dữ liệu
+
+orders lưu mã đơn, khách hàng, nhà hàng, address_id tùy chọn, delivery_address
+dạng JSONB, các khoản tiền, trạng thái và ghi chú. order_items lưu product_id
+cùng product_name, unit_price, quantity, subtotal và options JSONB tùy chọn.
+
+Quy trình đề xuất trong một transaction:
+1) Khóa hoặc kiểm tra lại các dữ liệu cần thiết để tránh giá/số lượng thay đổi
+   giữa lúc kiểm tra và lúc tạo đơn.
+2) Tạo mã đơn duy nhất.
+3) Tạo orders với trạng thái ban đầu PENDING.
+4) Tạo từng order_item bằng tên và giá đã chốt; không chỉ tham chiếu products
+   vì giá/tên sản phẩm có thể thay đổi sau này.
+5) Ghi nhận coupon_redemption nếu mã đã được áp dụng.
+6) Tạo payment attempt nếu quy trình thanh toán yêu cầu ngay.
+7) Ghi trạng thái ban đầu vào order_status_history nếu ứng dụng chọn lưu cả
+   trạng thái khởi tạo.
+8) Chỉ sau khi transaction thành công mới xóa/đánh dấu giỏ đã chuyển thành đơn
+   và gửi thông báo bên ngoài.
+
+Nếu một bước ghi dữ liệu thất bại, transaction phải rollback để không tạo đơn
+thiếu item hoặc ghi nhận coupon đã dùng nhưng không có đơn.
+
+Lưu ý: orders.delivery_address và order_items.options là JSONB snapshot. Cách
+này giúp bảo toàn thông tin tại thời điểm đặt hàng nhưng cần quy định rõ schema
+JSON, phiên bản dữ liệu và cách kiểm tra hợp lệ.
+
+5.3. Chống tạo đơn trùng
+
+Do client có thể gửi lại yêu cầu khi timeout hoặc người dùng nhấn nút nhiều lần,
+API tạo đơn nên có cơ chế idempotency hoặc khóa yêu cầu. Nếu không, cùng một
+thao tác có thể sinh nhiều orders và nhiều giao dịch thanh toán. order_code có
+unique constraint, nhưng constraint này chỉ bảo vệ mã đơn, không tự ngăn tạo
+nhiều đơn từ một yêu cầu của khách.
+
+6. KHUYẾN MÃI VÀ GHI NHẬN SỬ DỤNG
+
+Bảng liên quan: promotions, coupons, coupon_redemptions, orders, users,
+restaurants.
+
+promotions có thể áp dụng cho một restaurant cụ thể hoặc toàn nền tảng nếu
+restaurant_id là NULL. Coupon thuộc một promotion, có code duy nhất, usage_limit
+và used_count. coupon_redemptions lưu coupon, user, order, số tiền giảm và thời
+điểm đổi.
+
+Quy trình đề xuất:
+1) Tìm coupon theo code và khóa/kiểm tra promotion liên quan.
+2) Kiểm tra trạng thái ACTIVE, thời gian start_at/end_at và phạm vi áp dụng.
+3) Kiểm tra min_order_value, loại giảm, max_discount và giá trị đơn đủ điều kiện.
+4) Kiểm tra used_count còn dưới usage_limit.
+5) Trong transaction tạo đơn và redemption; cập nhật số lượt dùng theo cách
+   tránh hai yêu cầu đồng thời cùng vượt giới hạn.
+6) Ghi đúng discount_amount đã tính vào orders và coupon_redemptions.
+
+Model hiện không có unique constraint trên (coupon_id, user_id) hoặc
+(coupon_id, order_id), và không có quan hệ trực tiếp từ orders tới coupon ngoài
+bảng coupon_redemptions. Nếu nghiệp vụ yêu cầu mỗi người dùng chỉ dùng một lần,
+cần bổ sung constraint hoặc kiểm tra đồng thời an toàn tại database/service.
+
+7. VÒNG ĐỜI ĐƠN HÀNG VÀ XỬ LÝ TẠI NHÀ HÀNG
+
+Bảng liên quan: orders, order_items, order_status_history, restaurants, users.
+
+Model khai báo các trạng thái:
+PENDING, CONFIRMED, REJECTED, CANCELLED, PREPARING, READY_FOR_PICKUP,
+PICKED_UP, DELIVERY_FAILED, DELIVERED.
+
+Một luồng chuyển trạng thái tham khảo:
+- PENDING → CONFIRMED: nhà hàng chấp nhận đơn.
+- PENDING → REJECTED: nhà hàng từ chối đơn.
+- PENDING/CONFIRMED → CANCELLED: hủy theo chính sách và quyền được phép.
+- CONFIRMED → PREPARING: nhà hàng bắt đầu chuẩn bị.
+- PREPARING → READY_FOR_PICKUP: món đã sẵn sàng cho tài xế.
+- READY_FOR_PICKUP → PICKED_UP: tài xế xác nhận đã nhận món.
+- PICKED_UP → DELIVERED: giao thành công.
+- PICKED_UP → DELIVERY_FAILED: giao không thành công.
+
+Đây là luồng đề xuất, không phải state machine được định nghĩa trong model.
+Service nên kiểm tra trạng thái hiện tại, trạng thái đích, vai trò người thao
+tác và điều kiện nghiệp vụ trước khi cập nhật. Ví dụ, khách hàng không được tự
+chuyển đơn sang DELIVERED; tài xế không được xác nhận lấy món trước khi đơn sẵn
+sàng.
+
+Mỗi lần đổi trạng thái nên được ghi cùng cập nhật orders.status trong một
+transaction:
+- old_status, new_status, changed_by, note và created_at được lưu trong
+  order_status_history.
+- Ghi lịch sử phải nhất quán với trạng thái hiện tại của order.
+- Có thể dùng optimistic locking, row lock hoặc cập nhật có điều kiện để tránh
+  hai tác nhân ghi đè trạng thái đồng thời.
+- Việc gửi email/push/thông báo nên diễn ra sau khi transaction commit hoặc qua
+  outbox để tránh thông báo cho một thay đổi đã rollback.
+
+Model không có constraint bảo đảm người đổi trạng thái có vai trò phù hợp, không
+có danh sách chuyển trạng thái hợp lệ và không có trường thời gian riêng cho
+từng mốc. Cần triển khai các quy tắc này ở tầng nghiệp vụ.
+
+8. THANH TOÁN VÀ HOÀN TIỀN
+
+Bảng liên quan: payments, refunds, orders, users.
+
+8.1. Khởi tạo và xác nhận thanh toán
+
+payments thuộc orders, lưu payment_method (COD/MOMO/VNPAY), amount, status,
+transaction_code, paid_at và created_at. Một order có thể có nhiều payment theo
+schema.
+
+Luồng đề xuất với thanh toán điện tử:
+1) Tạo payment ở trạng thái PENDING với amount được lấy từ orders.total_amount.
+2) Tạo yêu cầu thanh toán với nhà cung cấp; lưu mã giao dịch tham chiếu.
+3) Chỉ đánh dấu SUCCESS khi xác minh được phản hồi/webhook đáng tin cậy từ nhà
+   cung cấp, không dựa vào callback phía trình duyệt.
+4) Xác minh chữ ký, số tiền, loại tiền, mã đơn, mã giao dịch và trạng thái.
+5) Xử lý callback lặp theo hướng idempotent để không ghi nhận thu tiền nhiều
+   lần.
+6) Ghi paid_at và cập nhật trạng thái đơn theo chính sách.
+
+Với COD, hệ thống cần quy định khi nào payment được coi là thu thành công
+(thường là sau khi giao và nhận tiền); model không xác định thời điểm này.
+
+8.2. Trạng thái thanh toán
+
+PaymentStatus gồm PENDING, SUCCESS, FAILED và REFUNDED. Service cần quy định
+chuyển trạng thái hợp lệ, cách retry và cách xử lý đơn bị từ chối/hủy sau khi
+khách đã thanh toán.
+
+Model không có constraint chỉ cho phép một payment thành công trên mỗi order,
+không ràng buộc amount bằng total_amount và không thể hiện tiền tệ. Cần xác định
+các quy tắc này và kiểm soát chúng trong transaction.
+
+8.3. Hoàn tiền
+
+refunds lưu payment, amount, reason, status PENDING/APPROVED/REJECTED/COMPLETED,
+processed_by tùy chọn và created_at.
+
+Luồng đề xuất:
+1) Tạo yêu cầu hoàn tiền gắn với payment có thể hoàn.
+2) Kiểm tra số tiền yêu cầu không vượt phần tiền còn có thể hoàn.
+3) Người có quyền xem xét, duyệt hoặc từ chối.
+4) Nếu được duyệt, gọi nhà cung cấp thanh toán hoặc thực hiện quy trình hoàn
+   tiền tương ứng với COD.
+5) Chỉ đánh dấu COMPLETED sau khi nhận xác nhận hoàn tiền.
+6) Cập nhật payment/order theo chính sách và lưu vết tác nhân.
+
+Model chưa giới hạn tổng các refunds trên một payment, chưa lưu mã giao dịch
+hoàn tiền và không có bảng lịch sử duyệt. Đây là các điểm cần bổ sung nếu yêu
+cầu đối soát chi tiết.
+
+9. ĐIỀU PHỐI VÀ GIAO HÀNG
+
+Bảng liên quan: driver_profiles, driver_locations, dispatch_offers,
+delivery_batches, delivery_batch_orders, delivery_stops, orders.
+
+9.1. Cập nhật vị trí và khả năng nhận đơn
+
+driver_locations có khóa chính/FK driver_id, latitude, longitude, location
+Geography POINT SRID 4326 và updated_at. Chỉ mục GIST được khai báo cho location.
+driver_profiles lưu trạng thái duyệt và is_online.
+
+Quy trình đề xuất:
+- Chỉ tài xế APPROVED và đang online mới được tham gia điều phối.
+- Xác thực quyền của tài xế khi cập nhật vị trí.
+- Kiểm tra tọa độ hợp lệ và cập nhật bản ghi vị trí mới nhất.
+- Có thể loại vị trí quá cũ khi tìm tài xế; ngưỡng thời gian phải do nghiệp vụ
+  quy định.
+- Bảo vệ dữ liệu vị trí và chỉ cung cấp cho người có quyền, đúng mục đích giao
+  nhận.
+
+9.2. Mời và phân công tài xế
+
+dispatch_offers liên kết order_id và driver_id, có thời gian dự kiến lấy hàng,
+score, status PENDING/ACCEPTED/REJECTED/EXPIRED và expires_at.
+
+Luồng đề xuất:
+1) Chọn đơn đủ điều kiện điều phối, ví dụ nhà hàng đã xác nhận và chuẩn bị đơn.
+2) Tìm tài xế đủ điều kiện theo trạng thái duyệt, trạng thái online, vị trí và
+   khả năng tải.
+3) Tạo một hoặc nhiều offer có thời hạn; chỉ một offer nên được chấp nhận cho
+   một nhu cầu giao nếu quy tắc nghiệp vụ không cho phép nhiều tài xế cùng nhận.
+4) Khi tài xế phản hồi, kiểm tra offer chưa hết hạn, còn PENDING, tài xế vẫn hợp
+   lệ và order chưa được gán cho người khác.
+5) Cập nhật offer/order/batch một cách nguyên tử để tránh hai tài xế cùng nhận.
+6) Các offer còn lại được từ chối/hết hạn theo quy tắc.
+
+Model lưu score nhưng không thể hiện công thức chấm điểm, chiến lược phân phối,
+timeout job hoặc unique constraint bảo đảm chỉ có một offer được nhận.
+
+9.3. Gom đơn thành đợt giao và quản lý điểm dừng
+
+delivery_batches thuộc một driver_profile và có trạng thái ASSIGNED,
+IN_PROGRESS, COMPLETED hoặc CANCELLED. delivery_batch_orders là bảng nối khóa
+ghép giữa batch và order. delivery_stops lưu batch, order, sequence, stop_type
+(PICKUP/DROPOFF), tọa độ và trạng thái PENDING/ARRIVED/COMPLETED.
+
+Luồng đề xuất:
+- Tạo batch cho tài xế đã nhận việc.
+- Gắn các đơn được phép gom vào batch.
+- Tạo điểm lấy tại nhà hàng và điểm giao theo địa chỉ người nhận.
+- Sắp xếp sequence theo kế hoạch tuyến đường.
+- Khi tài xế đến/hoàn thành điểm, xác thực tài xế đúng batch và cập nhật status.
+- Chỉ kết thúc batch khi các điểm cần thiết đã hoàn tất hoặc được xử lý ngoại lệ.
+
+Model chưa có unique constraint cho sequence trong batch, chưa ràng buộc loại
+điểm dừng bắt buộc cho mỗi order và chưa có FK từ order tới batch ngoài các bảng
+nối/điểm dừng. Các quy tắc đồng bộ này cần được kiểm tra trong service.
+
+10. ĐÁNH GIÁ, THÔNG BÁO VÀ HỖ TRỢ
+
+Bảng liên quan: reviews, notifications, support_tickets.
+
+10.1. Đánh giá
+
+reviews gắn với order, customer, restaurant và driver tùy chọn. Điểm món ăn và
+nhà hàng có constraint từ 1 đến 5; điểm tài xế tùy chọn cũng bị giới hạn từ 1
+đến 5. Unique constraint (order_id, customer_id) ngăn một khách tạo nhiều review
+cho cùng một order.
+
+Quy trình đề xuất:
+- Chỉ cho phép khách hàng có liên quan đến đơn đã giao đánh giá.
+- Xác minh customer_id khớp khách hàng của order.
+- Xác minh restaurant_id/driver_id phù hợp với order và chuyến giao thực tế.
+- Lưu nội dung, các điểm đánh giá và thời điểm tạo.
+
+Model hiện chỉ đảm bảo unique theo cặp order/customer và giới hạn điểm số. Nó
+không tự xác minh đơn đã giao hay đảm bảo restaurant_id/driver_id trong review
+khớp với order; cần kiểm tra ở tầng nghiệp vụ.
+
+10.2. Thông báo
+
+notifications lưu user_id, title, content, type, reference_id, is_read và
+created_at. reference_id không có FK.
+
+Thông báo có thể được tạo khi có thay đổi trạng thái đơn, lời mời giao hàng,
+thanh toán, hoàn tiền hoặc phản hồi hỗ trợ. Do reference_id không chỉ đến một
+bảng cụ thể, service cần quy định type và cách phân giải reference_id. Không
+nên gửi thông báo trước khi giao dịch dữ liệu commit.
+
+Model chưa có kênh gửi (email, push, SMS), trạng thái gửi, thời điểm gửi, số lần
+thử lại hoặc xác nhận đã nhận.
+
+10.3. Ticket hỗ trợ
+
+support_tickets gắn người gửi, order tùy chọn, admin được phân công tùy chọn,
+subject, description, trạng thái OPEN/PROCESSING/RESOLVED/CLOSED và thời điểm
+tạo.
+
+Quy trình đề xuất:
+- Khách gửi ticket, hệ thống xác minh quyền truy cập order nếu có.
+- Phân công nhân sự hỗ trợ có quyền xử lý.
+- Chuyển trạng thái theo luồng xử lý và ghi nhận người/thời điểm thay đổi ở
+  phần mở rộng nếu cần audit.
+- Khi đóng ticket, thông báo kết quả cho người gửi.
+
+Model chưa có bảng hội thoại, phản hồi, tệp đính kèm hoặc lịch sử trạng thái.
+
+11. ĐỐI SOÁT NHÀ HÀNG, THU NHẬP TÀI XẾ VÀ NHẬT KÝ QUẢN TRỊ
+
+Bảng liên quan: restaurant_payouts, driver_earnings, admin_logs, orders,
+restaurants, driver_profiles, users.
+
+restaurant_payouts lưu nhà hàng, amount, status dạng chuỗi và created_at.
+driver_earnings lưu tài xế, order, amount và created_at. admin_logs lưu admin,
+action, entity_type, entity_id, description và thời điểm.
+
+Quy trình đề xuất:
+- Tính số tiền phải trả theo đơn đã giao/thanh toán, mức phí nền tảng và chính
+  sách kinh doanh.
+- Tạo các khoản payout/earning từ dữ liệu đơn đã được xác nhận; tránh tạo trùng
+  khi job chạy lại.
+- Đối soát với hệ thống thanh toán/ngân hàng trước khi đánh dấu đã chi.
+- Ghi các hành động quản trị quan trọng vào audit log, bao gồm tác nhân và đối
+  tượng bị thay đổi.
+
+Model hiện không có kỳ đối soát, công thức hoa hồng, mã giao dịch payout, FK từ
+admin_logs.entity_id đến đối tượng cụ thể, unique constraint chống tạo earning
+trùng theo order hoặc bảng kế toán bút toán/số dư. Không nên xem các bản ghi này
+là hệ thống kế toán hoàn chỉnh khi chưa có các thành phần bổ sung.
+
+12. GIAO DỊCH, ĐỒNG THỜI VÀ XỬ LÝ LỖI
+
+Các luồng cần tính toàn vẹn cao nên được thiết kế theo transaction:
+- Tạo order + order_items + coupon_redemption + payment attempt.
+- Cập nhật trạng thái order + order_status_history.
+- Chấp nhận dispatch offer + gán batch/order.
+- Ghi nhận hoàn tiền và cập nhật trạng thái liên quan.
+- Tạo payout/earning và đánh dấu dữ liệu nguồn đã được xử lý.
+
+Các tình huống đồng thời cần xử lý:
+- Hai yêu cầu cùng mua sản phẩm cuối cùng hoặc cùng dùng lượt coupon cuối.
+- Hai tài xế cùng chấp nhận một order/offer.
+- Nhà hàng và khách cùng yêu cầu hủy/xác nhận đơn.
+- Webhook thanh toán được gửi lại nhiều lần.
+- Client gửi lại yêu cầu tạo order sau timeout.
+
+Giải pháp có thể gồm transaction PostgreSQL, row-level locking hoặc cập nhật có
+điều kiện, unique constraint phù hợp, idempotency key, retry có giới hạn và
+outbox pattern cho tác vụ gửi thông báo. Cách chọn cụ thể cần căn cứ mức tải và
+quy tắc nghiệp vụ.
+
+Khi lỗi xảy ra:
+- Không trả phản hồi thành công nếu transaction chưa commit.
+- Rollback các thay đổi nội bộ liên quan.
+- Ghi log có mã tương quan để điều tra, nhưng không ghi mật khẩu/token/thông tin
+  thanh toán nhạy cảm.
+- Với dịch vụ bên ngoài, lưu trạng thái chờ và dùng retry/idempotency thay vì
+  giả định request thất bại chắc chắn chưa được xử lý.
+
+13. CÁC RÀNG BUỘC NGHIỆP VỤ QUAN TRỌNG CẦN BỔ SUNG/ĐỐI CHIẾU
+
+1) Phân quyền: xác minh chủ sở hữu nhà hàng, khách của order, tài xế được gán và
+   admin; FK đến users không tự kiểm tra vai trò.
+2) Địa chỉ: bảo đảm address_id thuộc customer_id của order nếu có.
+3) Thực đơn: bảo đảm category_id và restaurant_id nhất quán.
+4) Giỏ hàng: ngăn sản phẩm từ nhiều nhà hàng nếu nghiệp vụ chỉ cho phép một nhà
+   hàng mỗi cart; bảo đảm số lượng dương.
+5) Giá và tiền: tính ở server, quy định currency, precision, rounding và kiểm
+   tra tổng subtotal/fee/discount/total.
+6) Coupon: kiểm tra thời hạn/phạm vi/giới hạn và chống đổi trùng trong điều kiện
+   đồng thời.
+7) Order: định nghĩa state machine, quyền chuyển trạng thái và chính sách hủy.
+8) Payment/refund: chống xử lý webhook lặp; giới hạn tiền hoàn; đối soát số tiền
+   với order.
+9) Delivery: bảo đảm một tài xế/offer được chấp nhận theo đúng quy tắc; duy trì
+   tính nhất quán giữa batch, order và stop.
+10) Review: kiểm tra order đã giao và người đánh giá thực sự là khách của order.
+11) Finance: chống tạo payout/earning trùng và định nghĩa quy trình đối soát.
+12) Xóa dữ liệu: xem xét cascade và yêu cầu lưu lịch sử đơn hàng/tài chính trước
+    khi cho phép xóa user, restaurant hoặc product.
+
+14. KẾT LUẬN
+
+ERD mô tả nền tảng đặt món và giao hàng với các miền dữ liệu chính: danh tính và
+vai trò, nhà hàng/thực đơn, giỏ hàng/đơn hàng, thanh toán/khuyến mãi, điều phối
+tài xế, đánh giá/hỗ trợ và đối soát. Luồng giá trị cốt lõi là chuyển lựa chọn
+của khách hàng thành order có snapshot, theo dõi việc xác nhận và giao hàng,
+ghi nhận tiền/ưu đãi, sau đó hỗ trợ đánh giá và đối soát.
+
+Để biến thiết kế dữ liệu thành quy trình có thể vận hành an toàn, cần bổ sung
+service/API, kiểm tra quyền, state machine, migration, transaction, xử lý đồng
+thời, tích hợp bên ngoài, logging và kiểm thử. Những nội dung này không thể
+được xác nhận chỉ bằng ERD hoặc các model.

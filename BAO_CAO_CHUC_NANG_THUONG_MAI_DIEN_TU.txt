@@ -1,0 +1,315 @@
+BÁO CÁO PHÂN TÍCH CÁC CHỨC NĂNG THƯƠNG MẠI ĐIỆN TỬ CỐT LÕI
+Hệ thống đặt món ăn và giao hàng
+
+1. TỔNG QUAN
+
+Hệ thống được mô hình hóa như một nền tảng thương mại điện tử kết nối khách
+hàng, nhà hàng/người bán, tài xế giao hàng và quản trị viên. Luồng nghiệp vụ cốt
+lõi bắt đầu từ việc khách hàng chọn nhà hàng và món ăn, tạo giỏ hàng, đặt đơn,
+thanh toán và theo dõi trạng thái. Nhà hàng tiếp nhận, chuẩn bị đơn; hệ thống
+phân công tài xế và ghi nhận quá trình giao; sau khi hoàn tất, khách hàng có thể
+đánh giá và yêu cầu hỗ trợ.
+
+Phân tích này dựa trên các SQLAlchemy model trong backend/app/models. Model cho
+thấy cấu trúc dữ liệu, các khóa và một số trạng thái nghiệp vụ; chúng không tự
+chứng minh rằng giao diện, API, quy trình tự động, phân quyền hay báo cáo đã
+được lập trình hoàn chỉnh.
+
+2. CÁC VAI TRÒ THAM GIA
+
+2.1. Khách hàng
+- Lưu tài khoản, họ tên, email, số điện thoại, mật khẩu đã băm và trạng thái.
+- Có thể được gán một hoặc nhiều vai trò thông qua roles và user_roles. Các vai
+  trò được khai báo gồm CUSTOMER, MERCHANT, DRIVER và ADMIN.
+- Có hồ sơ khách hàng tùy chọn trong customer_profiles và có thể lưu nhiều địa
+  chỉ giao hàng.
+- Tạo giỏ hàng, đặt đơn, sử dụng khuyến mãi/mã giảm giá, thanh toán và gửi đánh
+  giá; các model tương ứng đã có trong cơ sở dữ liệu.
+
+2.2. Nhà hàng/người bán
+- Tài khoản người dùng có thể sở hữu nhà hàng thông qua restaurants.owner_id.
+- Nhà hàng có thông tin tên, mô tả, địa chỉ, tọa độ, ảnh, trạng thái duyệt và
+  trạng thái đang mở/đóng.
+- Trạng thái nhà hàng gồm PENDING, APPROVED, REJECTED và SUSPENDED.
+- Quản lý danh mục thực đơn và sản phẩm; sản phẩm có giá, ảnh, mô tả và trạng
+  thái có sẵn hay không.
+- Có thể là phạm vi áp dụng của khuyến mãi và nhận các khoản thanh toán/đối soát
+  được ghi trong restaurant_payouts.
+
+2.3. Tài xế
+- Hồ sơ tài xế liên kết một-một với users và chứa thông tin bằng lái, loại xe,
+  biển số, trạng thái duyệt và trạng thái trực tuyến.
+- Vị trí tài xế được lưu bằng vĩ độ/kinh độ và cột PostGIS Geography POINT
+  (SRID 4326), hỗ trợ mô hình hóa truy vấn vị trí không gian.
+- Tài xế có thể được gán vào nhiều delivery batch, nhận dispatch offer, thực
+  hiện các điểm dừng và phát sinh driver_earnings.
+
+2.4. Quản trị viên và hỗ trợ
+- ADMIN được khai báo là một giá trị trong enum vai trò, nhưng model không tạo
+  bảng admin riêng.
+- admin_logs lưu người thực hiện, hành động, loại đối tượng, mã đối tượng và mô
+  tả cho mục đích audit.
+- support_tickets lưu người gửi, đơn hàng liên quan nếu có, admin được phân công,
+  tiêu đề, nội dung và trạng thái xử lý.
+
+3. CÁC CHỨC NĂNG THƯƠNG MẠI ĐIỆN TỬ CỐT LÕI
+
+3.1. Quản lý danh tính và vai trò
+
+Nhóm bảng: users, roles, user_roles, customer_profiles.
+
+Hệ thống có thể quản lý tài khoản dùng chung cho khách hàng, nhà hàng, tài xế và
+quản trị viên. Email và số điện thoại của người dùng là duy nhất theo model.
+Bảng user_roles làm cầu nối nhiều-nhiều giữa users và roles; enum vai trò bao
+gồm CUSTOMER, MERCHANT, DRIVER và ADMIN. users.status có ACTIVE và BLOCKED.
+
+customer_profiles là hồ sơ tùy chọn gắn một-một với tài khoản và có trường note.
+driver_profiles cũng mở rộng tài khoản cho tài xế. Nhà hàng được liên kết với
+người dùng sở hữu; các vai trò cụ thể của chủ nhà hàng hay quy tắc phân quyền
+không được ràng buộc bằng khóa ngoại trong model nhà hàng.
+
+Ý nghĩa kinh doanh: tạo nền tảng đăng nhập, nhận diện loại người dùng và phân
+tách dữ liệu theo vai trò. Việc đăng nhập, băm mật khẩu, cấp token và kiểm tra
+quyền cần được thực hiện bởi các thành phần khác; model chỉ lưu password_hash
+và các liên kết vai trò.
+
+3.2. Quản lý địa chỉ giao hàng
+
+Nhóm bảng: addresses.
+
+Một tài khoản có thể lưu nhiều địa chỉ. Mỗi địa chỉ có tên/số điện thoại người
+nhận, địa chỉ chi tiết, tọa độ và cờ đánh dấu mặc định. Đơn hàng có thể tham
+chiếu đến địa chỉ đã lưu; đồng thời orders.delivery_address là JSONB bắt buộc,
+cho phép lưu bản chụp địa chỉ tại thời điểm đặt đơn. address_id có thể rỗng,
+nên thông tin giao hàng trong đơn không nhất thiết phụ thuộc vĩnh viễn vào bản
+ghi địa chỉ.
+
+Ý nghĩa kinh doanh: giảm thao tác nhập lại địa chỉ và duy trì thông tin giao
+hàng của từng đơn ngay cả khi địa chỉ tài khoản thay đổi sau này.
+
+3.3. Danh mục nhà hàng và thực đơn
+
+Nhóm bảng: restaurants, menu_categories, products.
+
+Mỗi nhà hàng thuộc một người sở hữu và có thể có nhiều danh mục, nhiều sản phẩm.
+Mỗi sản phẩm thuộc một nhà hàng; danh mục của sản phẩm có thể bỏ trống. Nếu danh
+mục bị xóa, category_id trên sản phẩm được khai báo SET NULL. Sản phẩm có giá,
+mô tả, hình ảnh, thời điểm tạo và is_available. Nhà hàng có status duyệt và
+is_open.
+
+Ý nghĩa kinh doanh:
+- Cho phép người dùng khám phá các nhà hàng và thực đơn.
+- Sắp xếp món theo danh mục.
+- Ẩn/hiện món tạm thời theo tình trạng kinh doanh.
+- Hỗ trợ quy trình duyệt nhà hàng trước khi hoạt động.
+
+Model chưa có bảng danh mục nhà hàng tổng thể, tồn kho, tùy chọn món/topping,
+giờ hoạt động, phí hoa hồng hay lịch sử thay đổi giá.
+
+3.4. Giỏ hàng và đặt hàng
+
+Nhóm bảng: carts, cart_items, orders, order_items, order_status_history.
+
+Giỏ hàng gắn với một khách hàng và một nhà hàng, có danh sách cart_items. Mỗi
+item gắn một sản phẩm, số lượng và unit_price. Đơn hàng lưu mã đơn duy nhất,
+khách hàng, nhà hàng, địa chỉ, bản chụp địa chỉ JSONB, tiền hàng, phí giao hàng,
+tiền giảm, tổng tiền, ghi chú và thời điểm tạo.
+
+order_items là chi tiết đơn hàng và lưu tên sản phẩm, đơn giá và tùy chọn dưới
+dạng bản chụp. Cách lưu snapshot giúp giữ lại thông tin tại thời điểm mua, thay
+vì chỉ phụ thuộc vào giá/tên hiện tại của products. order_status_history cho
+phép ghi nhận trạng thái cũ, trạng thái mới, người thay đổi, ghi chú và thời
+điểm thay đổi.
+
+Trạng thái đơn hàng được mô hình hóa gồm:
+PENDING, CONFIRMED, REJECTED, CANCELLED, PREPARING, READY_FOR_PICKUP,
+PICKED_UP, DELIVERY_FAILED và DELIVERED.
+
+Ý nghĩa kinh doanh:
+- Lưu tạm các món khách đang chọn.
+- Chốt giá và thông tin món vào thời điểm đặt hàng.
+- Theo dõi vòng đời đơn hàng từ lúc tạo đến lúc giao/thất bại/hủy.
+- Lưu vết các lần cập nhật trạng thái phục vụ chăm sóc khách hàng và kiểm tra
+  nghiệp vụ.
+
+Model chưa có ràng buộc ngăn một giỏ hàng chứa các sản phẩm thuộc nhà hàng khác,
+không có trường xác nhận đã chuyển giỏ hàng thành đơn, và không có trường version
+để tránh cập nhật đồng thời. Cần kiểm tra các quy tắc này ở service/API.
+
+3.5. Thanh toán và hoàn tiền
+
+Nhóm bảng: payments, refunds.
+
+Một đơn hàng có thể có nhiều bản ghi thanh toán. Mỗi payment có số tiền, phương
+thức COD, MOMO hoặc VNPAY, trạng thái, mã giao dịch, thời điểm thanh toán và
+thời điểm tạo. Trạng thái thanh toán: PENDING, SUCCESS, FAILED và REFUNDED.
+
+refunds ghi nhận khoản hoàn theo payment, số tiền, lý do, trạng thái, người xử
+lý nếu có và thời điểm tạo. Trạng thái hoàn tiền: PENDING, APPROVED, REJECTED và
+COMPLETED.
+
+Ý nghĩa kinh doanh:
+- Theo dõi việc thu tiền theo đơn và phương thức thanh toán.
+- Lưu mã giao dịch để đối soát với cổng thanh toán.
+- Lưu lịch sử đề nghị và xử lý hoàn tiền.
+
+Model không thể hiện webhook, luồng xác thực chữ ký, idempotency key, quy tắc
+không cho thanh toán trùng, quan hệ một-một giữa đơn và giao dịch thành công,
+hay ràng buộc tổng tiền hoàn không vượt tiền đã thu. Đây là các yêu cầu cần
+xác định thêm trong nghiệp vụ và code xử lý.
+
+3.6. Khuyến mãi và mã giảm giá
+
+Nhóm bảng: promotions, coupons, coupon_redemptions.
+
+Khuyến mãi có thể áp dụng riêng cho một nhà hàng hoặc áp dụng cấp nền tảng nếu
+restaurant_id rỗng. Mỗi khuyến mãi có tên, loại giảm (PERCENTAGE/FIXED), giá trị
+giảm, giá trị đơn tối thiểu, mức giảm tối đa tùy chọn, thời gian bắt đầu/kết
+thúc và trạng thái ACTIVE/INACTIVE.
+
+Khuyến mãi có thể phát hành nhiều coupon. Mã coupon là duy nhất và có giới hạn
+sử dụng/số lần đã dùng. coupon_redemptions ghi lại coupon, người dùng, đơn hàng,
+số tiền giảm và thời điểm sử dụng.
+
+Ý nghĩa kinh doanh:
+- Tạo chương trình giảm giá theo thời gian.
+- Phát mã ưu đãi và theo dõi việc sử dụng.
+- Lưu số tiền giảm được áp dụng cho từng đơn để phục vụ đối soát.
+
+Model chưa có ràng buộc duy nhất cho cặp coupon-người dùng, giới hạn tổng lượt
+dùng trên coupon, hoặc FK gắn order với promotion/coupon đã áp dụng. Cần tránh
+xem các trường usage_limit và used_count là có kiểm soát đồng bộ nếu chưa có logic
+service/transaction phù hợp.
+
+3.7. Điều phối và giao hàng
+
+Nhóm bảng: driver_profiles, driver_locations, delivery_batches,
+delivery_batch_orders, delivery_stops, dispatch_offers.
+
+Tài xế có trạng thái duyệt PENDING/APPROVED/REJECTED và trạng thái online. Vị trí
+mới nhất được lưu theo tài xế; cột Geography POINT có chỉ mục GIST, phục vụ tìm
+kiếm/phân tích không gian nếu có truy vấn tương ứng.
+
+dispatch_offers mô hình hóa lời mời giao đơn cho tài xế, gồm thời gian dự kiến
+lấy hàng, điểm số, trạng thái PENDING/ACCEPTED/REJECTED/EXPIRED và thời điểm hết
+hạn. delivery_batches đại diện một đợt giao của tài xế, có trạng thái ASSIGNED,
+IN_PROGRESS, COMPLETED hoặc CANCELLED. delivery_batch_orders là bảng nối nhiều-
+nhiều giữa đợt giao và đơn hàng. delivery_stops lưu thứ tự điểm dừng, loại
+PICKUP/DROPOFF, tọa độ và trạng thái PENDING/ARRIVED/COMPLETED.
+
+Ý nghĩa kinh doanh:
+- Theo dõi khả năng sẵn sàng của tài xế và thông tin vị trí.
+- Gợi ý/phân công tài xế cho đơn.
+- Gom nhiều đơn vào một đợt giao.
+- Theo dõi các điểm lấy/giao theo thứ tự và kết quả thực hiện.
+
+Model chưa ràng buộc một offer duy nhất đang hoạt động cho mỗi đơn, một stop
+duy nhất cho mỗi đơn/loại điểm dừng, hay thứ tự sequence không trùng trong batch.
+Không có FK trực tiếp từ orders đến delivery_batches; việc liên kết được thể hiện
+qua delivery_batch_orders và delivery_stops.
+
+3.8. Đánh giá, thông báo và chăm sóc khách hàng
+
+Nhóm bảng: reviews, notifications, support_tickets.
+
+reviews gắn với đơn, khách hàng, nhà hàng và tài xế tùy chọn. Điểm món ăn và
+nhà hàng từ 1 đến 5; điểm tài xế tùy chọn và có ràng buộc từ 1 đến 5. Mỗi khách
+hàng chỉ có một review cho một đơn theo unique constraint (order_id, customer_id).
+
+notifications lưu tiêu đề, nội dung, loại, trạng thái đã đọc/chưa đọc và
+reference_id tùy chọn. reference_id là UUID thường, không có FK đến loại đối
+tượng cụ thể.
+
+support_tickets cho phép người dùng gửi yêu cầu, có thể gắn đơn hàng liên quan,
+có thể được phân công cho admin và được theo dõi theo trạng thái OPEN,
+PROCESSING, RESOLVED hoặc CLOSED.
+
+Ý nghĩa kinh doanh:
+- Thu thập phản hồi sau giao dịch.
+- Thông báo sự kiện cho người dùng.
+- Tiếp nhận và theo dõi khiếu nại/yêu cầu hỗ trợ.
+
+Model không có bảng trả lời ticket, lịch sử trao đổi, bảng liên kết notification
+với đối tượng, hay quan hệ review đến sản phẩm cụ thể.
+
+3.9. Đối soát và audit
+
+Nhóm bảng: restaurant_payouts, driver_earnings, admin_logs.
+
+restaurant_payouts ghi số tiền, trạng thái và thời điểm chi trả cho nhà hàng.
+driver_earnings ghi tiền công tài xế theo đơn. admin_logs lưu hành động quản trị
+và đối tượng bị tác động.
+
+Ý nghĩa kinh doanh:
+- Hỗ trợ tổng hợp doanh thu/chi trả cho nhà hàng.
+- Theo dõi khoản thu nhập tài xế theo đơn.
+- Lưu vết hoạt động quản trị để hỗ trợ kiểm toán.
+
+Đây là nền tảng dữ liệu cho đối soát, chưa phải một hệ thống kế toán đầy đủ:
+không có bảng số dư, bút toán, hóa đơn, kỳ đối soát, kênh thanh toán payout hay
+trạng thái giao dịch ngân hàng.
+
+4. LUỒNG NGHIỆP VỤ TỔNG THỂ ĐỂ MÔ TẢ TRONG BÁO CÁO
+
+1) Nhà hàng/người bán tạo thông tin nhà hàng và thực đơn; nhà hàng được theo dõi
+   trạng thái duyệt và mở/đóng.
+2) Khách hàng đăng nhập, lưu địa chỉ, xem nhà hàng và sản phẩm.
+3) Khách hàng thêm sản phẩm vào giỏ hàng của nhà hàng, điều chỉnh số lượng.
+4) Khách hàng chốt đơn. Hệ thống lưu chi tiết, giá tại thời điểm đặt, địa chỉ
+   giao hàng snapshot, phí và tổng tiền; coupon có thể được ghi nhận qua bảng
+   redemption.
+5) Đơn được cập nhật qua các trạng thái cho đến khi bị từ chối/hủy, giao thất
+   bại hoặc giao thành công. Lịch sử thay đổi có thể được lưu riêng.
+6) Thanh toán được ghi nhận bằng phương thức và mã giao dịch; nếu cần, yêu cầu
+   hoàn tiền được tạo và theo dõi.
+7) Tài xế được duyệt, có thể online; đơn được mời/phân công và gom vào đợt giao.
+   Các điểm lấy/giao được sắp xếp và cập nhật trạng thái.
+8) Sau giao dịch, khách hàng có thể đánh giá; hệ thống có thể gửi thông báo và
+   tiếp nhận ticket hỗ trợ.
+9) Hệ thống lưu các bản ghi payout, thu nhập tài xế và log quản trị để phục vụ
+   vận hành/đối soát.
+
+5. GIÁ TRỊ MANG LẠI
+
+- Tập trung hóa quá trình mua món ăn và giao hàng trên một nền tảng.
+- Giảm thao tác thủ công giữa khách hàng, nhà hàng và tài xế.
+- Minh bạch hóa trạng thái đơn và các mốc giao hàng.
+- Lưu snapshot giá, tên sản phẩm và địa chỉ tại thời điểm mua, hỗ trợ tra cứu
+  lịch sử giao dịch.
+- Hỗ trợ nhiều phương thức thanh toán, khuyến mãi và hoàn tiền.
+- Tạo dữ liệu cho đánh giá chất lượng, xử lý hỗ trợ và đối soát doanh thu.
+- Mở rộng được xử lý vị trí tài xế bằng PostgreSQL/PostGIS.
+
+6. GIỚI HẠN CỦA PHÂN TÍCH VÀ CÁC NỘI DUNG CẦN XÁC MINH
+
+Model là thiết kế dữ liệu, không phải bằng chứng về tính năng đã hoàn thành.
+Trước khi viết các khẳng định như "hệ thống đã tự động phân công tài xế", "thanh
+toán VNPAY đã hoạt động" hay "khuyến mãi tự động kiểm soát giới hạn", cần kiểm
+tra API, service, frontend, migration và cấu hình tích hợp tương ứng.
+
+Những điểm cần xác minh thêm:
+- Quy trình đăng ký/đăng nhập, xác thực email/số điện thoại và phân quyền.
+- Các API tìm kiếm, lọc nhà hàng/sản phẩm, đặt hàng và quản lý thực đơn.
+- Cách tính phí giao hàng, giá và tổng đơn; xử lý làm tròn tiền.
+- Quy tắc coupon: phạm vi, thời hạn, giới hạn tổng/theo người dùng, chống dùng
+  đồng thời và liên kết coupon với đơn đã áp dụng.
+- Tích hợp cổng thanh toán, webhook, đối soát giao dịch và chống giao dịch lặp.
+- Luồng từ chối/hủy đơn, refund, retry và xử lý lỗi.
+- Thuật toán tìm tài xế, timeout dispatch offer và cập nhật vị trí thời gian thực.
+- Kiểm soát tính nhất quán giữa order, batch, stop và driver.
+- Tạo và chạy Alembic migration; model tự thân không tạo bảng trong database.
+- Bảo mật dữ liệu cá nhân, mã hóa password, phân quyền truy cập và audit.
+- Test và monitoring cho các luồng thu tiền/giao hàng quan trọng.
+
+7. DANH SÁCH CÁC BẢNG TRONG MÔ HÌNH
+
+users, roles, user_roles, customer_profiles, addresses,
+restaurants, menu_categories, products,
+carts, cart_items, orders, order_items, order_status_history,
+payments, refunds, promotions, coupons, coupon_redemptions,
+driver_profiles, driver_locations, delivery_batches, delivery_batch_orders,
+delivery_stops, dispatch_offers,
+reviews, support_tickets, notifications,
+admin_logs, restaurant_payouts, driver_earnings.
+
+Tổng cộng: 30 bảng/model.
