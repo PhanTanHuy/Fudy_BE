@@ -40,6 +40,18 @@ class CartItem(Base):
     product: Mapped["Product"] = relationship()
 
 
+class SavedCustomerCart(Base):
+    __tablename__ = "saved_customer_carts"
+
+    customer_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    items: Mapped[list[dict]] = mapped_column(JSONB, default=list, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
 class Order(Base):
     __tablename__ = "orders"
 

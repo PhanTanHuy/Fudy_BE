@@ -28,7 +28,7 @@ from app.models.enums import (
 )
 from app.models.finance import AdminLog, DriverEarning, RestaurantPayout
 from app.models.identity import Address, CustomerProfile, Role, User, UserRole
-from app.models.orders import Cart, CartItem, Order, OrderItem, OrderStatusHistory
+from app.models.orders import Cart, CartItem, Order, OrderItem, OrderStatusHistory, SavedCustomerCart
 from app.models.payments import Payment, Refund
 from app.models.promotions import Coupon, CouponRedemption, Promotion
 from app.models.social import Notification, Review, SupportTicket
@@ -75,6 +75,7 @@ __all__ = [
     "Review",
     "Role",
     "RoleName",
+    "SavedCustomerCart",
     "StopStatus",
     "StopType",
     "SupportTicket",

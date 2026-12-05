@@ -61,6 +61,7 @@ class AuthenticatedUser(BaseModel):
     id: UUID
     full_name: str
     phone: str
+    avatar_url: str | None = None
     roles: list[str]
 
 

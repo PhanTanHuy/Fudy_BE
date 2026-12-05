@@ -50,10 +50,10 @@ by `docker compose down`. To remove the database and all its data as well, run
 ## Database schema
 
 The models use PostgreSQL and PostGIS. Compose starts the PostGIS database, but
-the initial migration currently creates the phone-authentication tables only.
-Other model tables still need their own migrations before their features can
-use the database. The `/health` endpoint only checks that PostgreSQL is
-reachable.
+the migrations create the phone-authentication tables and the saved customer
+cart and address tables. Other model tables still need their own migrations
+before their features can use the database. The `/health` endpoint only checks
+that PostgreSQL is reachable.
 
 ## Customer authentication
 
@@ -81,6 +81,33 @@ Do not expose the development configuration to the internet; integrate an SMS
 provider and disable the test OTP before deployment. The API rate limiter uses
 in-memory storage by default, so configure shared Redis-backed rate limiting
 before running multiple production API workers.
+
+## Saved customer carts
+
+- `GET /api/v1/cart` — load the signed-in customer's saved cart.
+- `PUT /api/v1/cart` — replace that customer's saved cart after item changes.
+
+Cart snapshots are associated with the authenticated user and survive browser
+reloads and signing in on another device. Product prices and item details in
+these snapshots are display data; checkout must validate products and prices
+against the catalog on the server before creating an order.
+
+## Customer delivery addresses
+
+The address book belongs to the authenticated customer and is available at
+checkout:
+
+- `GET /api/v1/addresses` and `GET /api/v1/addresses/{id}` — list or read an
+  address belonging to the current customer.
+- `POST /api/v1/addresses` — add an address; the first address becomes default.
+- `PUT /api/v1/addresses/{id}` — edit its label, recipient, phone, street,
+  administrative detail, and delivery note.
+- `PATCH /api/v1/addresses/{id}/default` — select the default delivery address.
+- `DELETE /api/v1/addresses/{id}` — delete an address; deleting the default
+  promotes another saved address when available.
+
+The address form stores text addresses. Coordinates are nullable until a map
+or geocoding feature is added.
 
 ## Run the API locally
 

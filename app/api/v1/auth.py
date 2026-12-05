@@ -109,6 +109,7 @@ def _authenticated_user(user: User) -> AuthenticatedUser:
         id=user.id,
         full_name=user.full_name,
         phone=user.phone,
+        avatar_url=user.avatar_url,
         roles=[role.name.value for role in user.roles],
     )
 
